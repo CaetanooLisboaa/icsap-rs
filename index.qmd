@@ -1,0 +1,234 @@
+---
+title: "Atenção primária e internações evitáveis nos municípios do Rio Grande do Sul"
+subtitle: "Internações por Condições Sensíveis à Atenção Primária (ICSAP), 2023–2024"
+author: "Caetano Lisboa Garcia"
+date: last-modified
+date-format: "DD/MM/YYYY"
+---
+
+```{r}
+#| label: setup
+#| include: false
+library(dplyr); library(readr); library(stringr); library(ggplot2)
+library(scales); library(sf); library(geobr); library(leaflet); library(knitr)
+theme_set(theme_minimal(base_size = 12))
+
+base     <- readRDS("data/base_final.rds")
+analise  <- filter(base, !excluir)
+b24      <- filter(analise, ano == 2024)
+geral    <- read_csv("resultados/01_visao_geral.csv", show_col_types = FALSE)
+causas   <- read_csv("resultados/03_causas_icsap_2024.csv", show_col_types = FALSE)
+reg      <- read_csv("resultados/04_regressao_razao_de_taxas.csv", show_col_types = FALSE)
+prior    <- read_csv("resultados/05_municipios_prioritarios_2024.csv", show_col_types = FALSE)
+
+g24 <- filter(geral, ano == 2024)
+br  <- function(x, d = 1) format(round(x, d), big.mark = ".", decimal.mark = ",", nsmall = d)
+rt  <- function(termo, modelo = "M1") filter(reg, str_starts(modelo, !!modelo), termo == !!termo)
+cob <- rt("cobertura_10pp"); pib <- rt("log_pib_pc")
+```
+
+::: {.callout-note appearance="simple"}
+## Resumo
+
+- Em 2024, **`r br(g24$pct_icsap)`% das internações do SUS** de residentes do RS foram por condições que uma atenção primária efetiva deveria evitar: cerca de **`r br(g24$icsap, 0)` internações**.
+- As principais causas são **crônicas**: doenças cerebrovasculares, pulmonares e insuficiência cardíaca.
+- Ao contrário do esperado, municípios com **maior cobertura potencial da APS não têm menos ICSAP**. Controlando renda, leitos e porte, a associação estimada é pequena e positiva (taxa `r br((cob$rt - 1) * 100)`% maior a cada 10 pontos percentuais de cobertura) e **não é estatisticamente significativa** (p = `r br(cob$p, 2)`).
+- O resultado indica que **a cobertura potencial mede capacidade instalada, não efetividade do cuidado**. Para a gestão, ampliar equipes não basta: é preciso monitorar o acompanhamento das condições crônicas.
+:::
+
+## O problema
+
+Algumas internações hospitalares não deveriam acontecer se a atenção primária funcionasse bem: uma pneumonia tratada a tempo, um diabetes acompanhado, uma hipertensão controlada. São as **Internações por Condições Sensíveis à Atenção Primária (ICSAP)**, definidas na Lista Brasileira (Portaria SAS/MS nº 221/2008) e usadas como indicador indireto da efetividade da atenção primária à saúde (APS).
+
+**Pergunta:** nos municípios gaúchos com mais atenção primária, há menos internações evitáveis?
+
+**Hipótese:** quanto maior a cobertura da APS, menor a taxa de ICSAP, mantidas constantes as condições socioeconômicas e a oferta hospitalar.
+
+## Dados
+
+| Fonte | Conteúdo | Uso |
+|---|---|---|
+| SIH/SUS (DATASUS) | Internações do SUS de residentes no RS, 2023–2024 (`r br(sum(geral$internacoes), 0)` registros) | Variável dependente |
+| Lista Brasileira de ICSAP (pacote `csapAIH`) | Classificação dos diagnósticos (CID-10) | Identificar ICSAP |
+| e-Gestor APS | Cobertura potencial e equipes de APS por município (dez/2023 e dez/2024) | Variável explicativa |
+| IBGE | População (Censo 2022) e PIB municipal (2023) | Denominador e controle |
+| CNES | Leitos SUS por município (dez/2024) | Controle |
+
+A unidade de análise é o **município-ano** (497 municípios × 2 anos). Coronel Pilar e Ivorá foram excluídos em 2024: aparecem sem nenhuma equipe registrada após terem cobertura acima de 180% em 2023, o que sugere erro de cadastro.
+
+## Método
+
+- **Indicador:** taxa de ICSAP por 10 mil habitantes, por município de **residência** do paciente (e não de internação), para atribuir a internação ao território cuja APS deveria tê-la evitado.
+- **Modelo:** regressão **binomial negativa** da contagem de ICSAP, com a população como *offset*. É o modelo adequado para contagens com grande variação entre municípios (sobredispersão). Os coeficientes são apresentados como **razões de taxas (RT)**: RT = 1,10 indica taxa 10% maior.
+- **Controles:** log do PIB per capita, leitos SUS por 10 mil habitantes, porte populacional e ano.
+- **Duas medidas de APS:** cobertura potencial (limitada a 100%) e equipes de APS (eSF + eAP) por 10 mil habitantes, porque a cobertura passa de 100% em `r sum(b24$cobertura_aps > 100)` dos `r nrow(b24)` municípios em 2024 e, por isso, diferencia pouco.
+- **Erros-padrão agrupados por município:** cada município entra nos dois anos, e as duas observações não são independentes.
+- **Municípios prioritários:** razão entre ICSAP observadas e esperadas pelo modelo, dado o perfil de cada município.
+
+## Resultados
+
+### Visão geral
+
+```{r}
+#| label: tab-geral
+geral |>
+  transmute(Ano = ano, Municípios = municipios,
+            Internações = br(internacoes, 0), ICSAP = br(icsap, 0),
+            `% ICSAP` = br(pct_icsap), `Taxa RS (por 10 mil)` = br(taxa_rs_10mil),
+            `Cobertura APS mediana (%)` = br(cobertura_mediana)) |>
+  kable(align = "lrrrrrr")
+```
+
+### Principais causas
+
+```{r}
+#| label: fig-causas
+#| fig-cap: "As 10 principais causas de ICSAP no RS, 2024 (% do total de ICSAP)."
+ggplot(head(causas, 10), aes(reorder(str_trim(grupo_nome), pct), pct)) +
+  geom_col(fill = "#2b6c8f") +
+  geom_text(aes(label = paste0(br(pct), "%")), hjust = -0.1, size = 3.5) +
+  coord_flip() + expand_limits(y = max(causas$pct) * 1.15) +
+  labs(x = NULL, y = "% das ICSAP", caption = "Fonte: SIH/SUS. Elaboração própria.")
+```
+
+As quatro primeiras causas (cerebrovasculares, pulmonares, insuficiência cardíaca e infecção urinária) somam `r br(sum(causas$pct[1:4]))`% das ICSAP. São, em sua maioria, **condições crônicas associadas ao envelhecimento**, cujo controle depende de acompanhamento contínuo na APS.
+
+### Onde estão as internações evitáveis
+
+Passe o mouse ou clique em um município para ver os dados.
+
+```{r}
+#| label: mapa
+#| fig-height: 7
+mapa <- read_municipality(code_muni = "RS", year = 2022, showProgress = FALSE) |>
+  mutate(cod7 = as.character(code_muni)) |>
+  left_join(b24, by = "cod7") |>
+  st_transform(4326)
+
+pal <- colorBin("magma", domain = mapa$taxa_icsap_10mil, reverse = TRUE,
+                bins = c(0, 75, 100, 125, 150, 200, 300, Inf), na.color = "#d9d9d9")
+
+rotulo <- ifelse(is.na(mapa$municipio), paste0(mapa$name_muni, " (excluído)"),
+  sprintf("<b>%s</b><br/>População: %s<br/>ICSAP: %s<br/>Taxa: %s por 10 mil<br/>Cobertura APS: %s%%",
+          mapa$municipio, br(mapa$populacao, 0), br(mapa$icsap, 0),
+          br(mapa$taxa_icsap_10mil), br(mapa$cobertura_aps))) |>
+  lapply(htmltools::HTML)
+
+leaflet(mapa) |>
+  addProviderTiles(providers$CartoDB.Positron) |>
+  addPolygons(fillColor = ~pal(taxa_icsap_10mil), fillOpacity = 0.85,
+              color = "white", weight = 0.4, label = rotulo,
+              highlightOptions = highlightOptions(weight = 2, color = "#333", bringToFront = TRUE)) |>
+  addLegend(pal = pal, values = ~taxa_icsap_10mil, title = "ICSAP por<br/>10 mil hab.",
+            position = "bottomright", labFormat = labelFormat(big.mark = "."))
+```
+
+```{r}
+#| label: fig-porte
+#| fig-cap: "Taxa de ICSAP por porte populacional do município, RS, 2024."
+b24 |>
+  group_by(porte) |>
+  summarise(taxa = sum(icsap) / sum(populacao) * 1e4, n = n()) |>
+  ggplot(aes(porte, taxa)) +
+  geom_col(fill = "#2b6c8f") +
+  geom_text(aes(label = br(taxa, 0)), vjust = -0.4) +
+  labs(x = "População do município", y = "ICSAP por 10 mil habitantes",
+       caption = "Fonte: SIH/SUS, IBGE. Elaboração própria.")
+```
+
+As taxas mais altas estão nos **municípios pequenos**, sobretudo no norte do estado.
+
+### Cobertura da APS e ICSAP
+
+```{r}
+#| label: fig-dispersao
+#| fig-cap: "Cobertura potencial da APS e taxa de ICSAP por município, RS, 2024."
+ggplot(b24, aes(cobertura_aps, taxa_icsap_10mil)) +
+  geom_point(aes(size = populacao), alpha = 0.35, color = "#2b6c8f") +
+  geom_smooth(method = "loess", color = "#c0392b") +
+  geom_vline(xintercept = 100, linetype = "dashed") +
+  scale_size_continuous(labels = label_number(big.mark = "."), name = "População") +
+  labs(x = "Cobertura potencial da APS (%)", y = "ICSAP por 10 mil habitantes",
+       caption = "Linha tracejada: 100%. Fonte: e-Gestor APS, SIH/SUS.")
+```
+
+Não há a relação negativa esperada. A maior parte dos municípios está acima de 100% de cobertura, e a taxa de ICSAP varia muito entre eles.
+
+### Regressão
+
+```{r}
+#| label: tab-regressao
+nomes_termos <- c(cobertura_10pp = "Cobertura APS (+10 p.p.)",
+                  equipes_aps_10mil = "Equipes APS (+1 por 10 mil hab.)",
+                  log_pib_pc = "Log do PIB per capita",
+                  leitos_10mil = "Leitos SUS (+1 por 10 mil hab.)",
+                  `porteaté 5 mil` = "Porte: até 5 mil",
+                  `porte20 a 50 mil` = "Porte: 20 a 50 mil",
+                  `porte50 a 100 mil` = "Porte: 50 a 100 mil",
+                  `portemais de 100 mil` = "Porte: mais de 100 mil",
+                  ano2024 = "Ano 2024")
+reg |>
+  mutate(Termo = nomes_termos[termo],
+         `RT (IC 95%)` = sprintf("%s (%s–%s)", br(rt, 3), br(ic_inf, 3), br(ic_sup, 3)),
+         p = ifelse(p < 0.001, "< 0,001", br(p, 3)),
+         Modelo = str_extract(modelo, "^M\\d")) |>
+  select(Modelo, Termo, `RT (IC 95%)`, p) |>
+  kable(caption = "Razões de taxas de ICSAP (regressão binomial negativa, offset: população; erros-padrão agrupados por município; referência de porte: 5 a 20 mil).")
+```
+
+- **Cobertura da APS:** RT de `r br(cob$rt, 3)` (IC 95%: `r br(cob$ic_inf, 3)` a `r br(cob$ic_sup, 3)`). O intervalo inclui 1: não há evidência de que mais cobertura reduza as ICSAP, e a associação estimada, se existe, é pequena e positiva. O resultado se repete com equipes por habitante (modelo M2).
+- **Renda:** municípios mais ricos têm menos ICSAP (RT de `r br(pib$rt, 2)` por unidade de log do PIB per capita).
+- **Oferta hospitalar:** mais leitos SUS se associam a mais internações, inclusive evitáveis.
+- **Porte:** municípios com até 5 mil habitantes têm taxas maiores que os de 5 a 20 mil; os com mais de 100 mil tendem a ter taxas menores.
+
+### Municípios prioritários
+
+Municípios com mais ICSAP do que o esperado para o seu perfil (renda, leitos, porte e cobertura), em 2024. Foram considerados apenas municípios com pelo menos 20 ICSAP esperadas, para reduzir o ruído de populações muito pequenas.
+
+```{r}
+#| label: tab-prioritarios
+prior |>
+  head(15) |>
+  transmute(Município = municipio, Porte = porte, População = br(populacao, 0),
+            `ICSAP observadas` = br(icsap, 0), `ICSAP esperadas` = br(esperado, 0),
+            `Observado / esperado` = br(razao_obs_esp, 2),
+            `Cobertura APS (%)` = br(cobertura_aps)) |>
+  kable(align = "llrrrrr")
+```
+
+## Discussão e limitações
+
+A hipótese não se confirmou: **mais cobertura potencial não está associada a menos internações evitáveis**. Algumas leituras para isso:
+
+1. **Capacidade não é efetividade.** A cobertura potencial estima quantas pessoas as equipes *poderiam* atender. Ela não mede se as pessoas com doenças crônicas são de fato acompanhadas, nem a qualidade desse cuidado.
+2. **Confundimento pelo perfil dos municípios.** Municípios pequenos e rurais têm, ao mesmo tempo, cobertura alta (uma equipe "cobre" toda a população) e mais internações (população mais envelhecida, distância dos serviços especializados). Os controles de porte e renda reduzem esse efeito, mas não o eliminam.
+3. **A APS também encaminha.** Mais atenção primária pode significar mais diagnóstico e mais encaminhamento, o que aumenta internações no curto prazo.
+
+A associação positiva perde significância quando os erros-padrão consideram que cada município aparece nos dois anos (p = `r br(cob$p, 2)`). Por isso, a leitura mais segura é a ausência de efeito protetor da cobertura, e não um efeito contrário.
+
+Limitações do desenho:
+
+- **Estudo ecológico e transversal:** compara municípios, não pessoas, em dois anos próximos. Mostra associações, não efeitos causais.
+- **Só o SUS:** internações na saúde suplementar não estão no SIH.
+- **Sem padronização por idade:** parte das diferenças entre municípios reflete a estrutura etária. Uma próxima versão deve padronizar as taxas por idade.
+- **Qualidade do registro:** os dados administrativos têm erros de cadastro (como os dois municípios excluídos) e de codificação do diagnóstico.
+- **Contagem do SIH:** a base usa o ano de competência (processamento) da AIH, e não a data da internação, e inclui AIHs de continuação. Uma próxima versão deve filtrar as AIHs do tipo 1 e usar a data de internação.
+
+## Implicações para a gestão
+
+- **Ampliar equipes não basta.** O monitoramento da APS no RS deve ir além da cobertura e olhar para indicadores de **acompanhamento de condições crônicas** (hipertensão, diabetes, insuficiência cardíaca), que respondem pela maior parte das ICSAP.
+- **Priorizar territórios.** A lista de municípios com ICSAP acima do esperado indica onde investigar primeiro: organização do cuidado, acesso, rotatividade de profissionais.
+- **Melhorar o dado.** Casos como a cobertura que cai a zero de um ano para o outro mostram a necessidade de auditoria dos cadastros no CNES e no e-Gestor.
+
+## Reprodutibilidade
+
+O código está em [github.com/CaetanooLisboaa/icsap-rs](https://github.com/CaetanooLisboaa/icsap-rs):
+
+1. `R/01_download.R`: baixa SIH, CNES e IBGE e classifica as ICSAP (a cobertura da APS é baixada à mão no e-Gestor).
+2. `R/02_limpeza.R`: monta a base município-ano e os indicadores.
+3. `R/03_analise.R`: gera figuras, regressão e lista de prioritários.
+4. `index.qmd`: este relatório.
+
+---
+
+*Caetano Lisboa Garcia — sociólogo, mestrando em Sociologia (UFRGS).* [GitHub](https://github.com/CaetanooLisboaa) · [LinkedIn](https://linkedin.com/in/SEU-PERFIL) · [Lattes](https://lattes.cnpq.br/9772315887232752)

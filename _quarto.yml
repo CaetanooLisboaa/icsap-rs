@@ -1,0 +1,25 @@
+project:
+  type: website
+  output-dir: docs        # o GitHub Pages publica a partir desta pasta
+  render:
+    - index.qmd
+
+website:
+  title: "ICSAP no RS"
+  repo-url: https://github.com/CaetanooLisboaa/icsap-rs   # troque pelo seu usuário
+  repo-actions: [source]
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-title: "Nesta página"
+    code-fold: true
+    code-summary: "Ver código"
+    lang: pt-BR
+    fig-width: 9
+    fig-height: 5.5
+
+execute:
+  warning: false
+  message: false
