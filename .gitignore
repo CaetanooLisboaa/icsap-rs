@@ -1,0 +1,12 @@
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# Quarto
+/.quarto/
+index_files/
+
+# Microdados brutos (grandes e regeráveis pelo 01_download.R)
+data/sih_rs_2023_2024.rds
+data/*.xlsx
